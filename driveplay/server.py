@@ -76,12 +76,11 @@ def create_source(cfg: Config) -> FrameSource:
 
 
 def _is_android() -> bool:
-    import shutil
     return (
         os.path.isdir("/data/data/com.termux")
         or "TERMUX_VERSION" in os.environ
         or "ANDROID_ROOT" in os.environ
-        or shutil.which("screenrecord") is not None
+        or os.path.isfile("/system/bin/screenrecord")
     )
 
 

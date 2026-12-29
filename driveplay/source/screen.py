@@ -26,6 +26,17 @@ from pathlib import Path
 
 from driveplay.source.base import Frame, FrameSource
 
+SCREENRECORD = "/system/bin/screenrecord"
+SCREENCAP = "/system/bin/screencap"
+
+
+def _has_screenrecord() -> bool:
+    return os.path.isfile(SCREENRECORD) and os.access(SCREENRECORD, os.X_OK)
+
+
+def _has_screencap() -> bool:
+    return os.path.isfile(SCREENCAP) and os.access(SCREENCAP, os.X_OK)
+
 
 class ScreenSource(FrameSource):
     def __init__(
@@ -48,13 +59,18 @@ class ScreenSource(FrameSource):
             self._delegate = _ScreencapSource(
                 width=self.width, height=self.height, fps=self.fps
             )
-        elif self._mode == "auto" and shutil.which("ffmpeg"):
+        elif self._mode == "auto" and _has_screenrecord() and shutil.which("ffmpeg"):
             self._delegate = _ScreenrecordSource(
                 width=self.width, height=self.height, fps=self.fps
             )
-        else:
+        elif _has_screencap():
             self._delegate = _ScreencapSource(
                 width=self.width, height=self.height, fps=self.fps
+            )
+        else:
+            raise RuntimeError(
+                "No screen capture method available. "
+                "Make sure you are running in Termux on Android."
             )
         self._delegate.open()
 
@@ -95,7 +111,7 @@ class _ScreenrecordSource(FrameSource):
 
         self._recorder = subprocess.Popen(
             [
-                "screenrecord",
+                SCREENRECORD,
                 "--output-format=h264",
                 "--size", f"{min(self.width * 2, 1280)}x{min(self.height * 2, 720)}",
                 "-",
@@ -216,7 +232,7 @@ class _ScreencapSource(FrameSource):
     def read(self) -> Frame | None:
         try:
             result = subprocess.run(
-                ["screencap", "-p"],
+                [SCREENCAP, "-p"],
                 capture_output=True,
                 timeout=5,
             )
