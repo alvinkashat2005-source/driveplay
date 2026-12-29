@@ -4,23 +4,73 @@ from __future__ import annotations
 
 import asyncio
 import signal
-import sys
 
 from driveplay.config import Config
-from driveplay.source.pattern import PatternSource
+from driveplay.source.base import FrameSource
 from driveplay.state.mock import MockStateProvider
 from driveplay.state.base import Gear
 from driveplay.transport.http import HttpTransport
 
 
+def create_source(cfg: Config) -> FrameSource:
+    source_str = str(cfg.source_path)
+
+    if source_str.startswith("adb://"):
+        from driveplay.source.adb import AdbSource
+        serial = source_str[6:] or None
+        return AdbSource(
+            serial=serial,
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+
+    if source_str.startswith("http://") or source_str.startswith("https://"):
+        if any(ext in source_str for ext in (".mjpeg", ".mjpg", "/video", "/mjpeg")):
+            from driveplay.source.mjpeg import MjpegSource
+            return MjpegSource(url=source_str)
+
+        from driveplay.source.ffmpeg import FFmpegSource
+        return FFmpegSource(
+            path=cfg.source_path,
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+
+    if source_str.startswith("rtsp://"):
+        from driveplay.source.ffmpeg import FFmpegSource
+        return FFmpegSource(
+            path=cfg.source_path,
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+
+    if source_str != "." and cfg.source_path.exists():
+        from driveplay.source.ffmpeg import FFmpegSource
+        return FFmpegSource(
+            path=cfg.source_path,
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
+
+    from driveplay.source.pattern import PatternSource
+    return PatternSource(width=cfg.width, height=cfg.height)
+
+
 async def run_server(cfg: Config) -> None:
     transport = HttpTransport(host=cfg.host, port=cfg.port)
     state = MockStateProvider(gear=Gear.D, speed=25.0)
-    source = PatternSource(width=cfg.width, height=cfg.height)
+    source = create_source(cfg)
+
+    source_name = type(source).__name__
     source.open()
 
     await transport.start()
     print(f"driveplay serving on http://{cfg.host}:{cfg.port}")
+    print(f"Source: {source_name}")
     print("Open in Tesla browser or any browser. Tap to fullscreen.")
 
     stop = asyncio.Event()
@@ -40,8 +90,13 @@ async def run_server(cfg: Config) -> None:
 
     async def frame_loop() -> None:
         while not stop.is_set():
-            frame = source.read()
-            if frame is not None and transport.client_count > 0:
+            frame = await loop.run_in_executor(None, source.read)
+            if frame is None:
+                if source_name != "PatternSource":
+                    print("Source ended.")
+                    stop.set()
+                break
+            if transport.client_count > 0:
                 await transport.broadcast(frame.data)
             await asyncio.sleep(interval)
 
