@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import signal
 
 from driveplay.config import Config
@@ -14,6 +15,16 @@ from driveplay.transport.http import HttpTransport
 
 def create_source(cfg: Config) -> FrameSource:
     source_str = str(cfg.source_path)
+
+    if source_str.startswith("screen://"):
+        from driveplay.source.screen import ScreenSource
+        mode = source_str[9:] or "auto"
+        return ScreenSource(
+            mode=mode,
+            width=cfg.width,
+            height=cfg.height,
+            fps=cfg.fps,
+        )
 
     if source_str.startswith("adb://"):
         from driveplay.source.adb import AdbSource
@@ -56,8 +67,22 @@ def create_source(cfg: Config) -> FrameSource:
             fps=cfg.fps,
         )
 
+    if _is_android():
+        from driveplay.source.screen import ScreenSource
+        return ScreenSource(width=cfg.width, height=cfg.height, fps=cfg.fps)
+
     from driveplay.source.pattern import PatternSource
     return PatternSource(width=cfg.width, height=cfg.height)
+
+
+def _is_android() -> bool:
+    import shutil
+    return (
+        os.path.isdir("/data/data/com.termux")
+        or "TERMUX_VERSION" in os.environ
+        or "ANDROID_ROOT" in os.environ
+        or shutil.which("screenrecord") is not None
+    )
 
 
 async def run_server(cfg: Config) -> None:
