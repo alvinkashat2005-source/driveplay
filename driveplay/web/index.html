@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>driveplay</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;overflow:hidden;background:#000;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+#canvas{display:block;width:100%;height:100%;object-fit:contain;image-rendering:pixelated}
+#hud{position:fixed;top:0;left:0;right:0;padding:16px 24px;display:flex;justify-content:space-between;align-items:center;
+  background:linear-gradient(to bottom,rgba(0,0,0,.6),transparent);pointer-events:none;z-index:10}
+#hud .col{display:flex;flex-direction:column;gap:4px}
+#hud .label{font-size:11px;text-transform:uppercase;letter-spacing:.1em;color:rgba(255,255,255,.5)}
+#hud .value{font-size:28px;font-weight:700;color:#fff;font-variant-numeric:tabular-nums}
+#hud .gear{font-size:48px;font-weight:800}
+#hud .gear.park{color:#ef4444}
+#hud .gear.drive{color:#22c55e}
+#hud .gear.reverse{color:#f59e0b}
+#hud .gear.neutral{color:#94a3b8}
+#status{position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
+  padding:8px 20px;border-radius:20px;background:rgba(0,0,0,.7);
+  color:rgba(255,255,255,.6);font-size:13px;z-index:10;transition:opacity .3s}
+#status.hidden{opacity:0}
+#tap-target{position:fixed;inset:0;z-index:5;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="hud">
+  <div class="col">
+    <span class="label">Speed</span>
+    <span class="value" id="speed">0</span>
+  </div>
+  <div class="col" style="align-items:center">
+    <span class="label">Gear</span>
+    <span class="value gear park" id="gear">P</span>
+  </div>
+  <div class="col" style="align-items:flex-end">
+    <span class="label">FPS</span>
+    <span class="value" id="fps">0</span>
+  </div>
+</div>
+<div id="status">Connecting...</div>
+<div id="tap-target"></div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('canvas');
+  const ctx = canvas.getContext('2d');
+  const gearEl = document.getElementById('gear');
+  const speedEl = document.getElementById('speed');
+  const fpsEl = document.getElementById('fps');
+  const statusEl = document.getElementById('status');
+  const tapTarget = document.getElementById('tap-target');
+
+  let ws = null;
+  let frameCount = 0;
+  let lastFpsTime = performance.now();
+  let reconnectDelay = 500;
+
+  function setStatus(msg, persistent) {
+    statusEl.textContent = msg;
+    statusEl.classList.remove('hidden');
+    if (!persistent) {
+      setTimeout(() => statusEl.classList.add('hidden'), 2000);
+    }
+  }
+
+  function updateGear(g) {
+    gearEl.textContent = g;
+    gearEl.className = 'value gear';
+    if (g === 'P') gearEl.classList.add('park');
+    else if (g === 'D') gearEl.classList.add('drive');
+    else if (g === 'R') gearEl.classList.add('reverse');
+    else gearEl.classList.add('neutral');
+  }
+
+  function countFps() {
+    frameCount++;
+    const now = performance.now();
+    if (now - lastFpsTime >= 1000) {
+      fpsEl.textContent = frameCount;
+      frameCount = 0;
+      lastFpsTime = now;
+    }
+  }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(proto + '//' + location.host + '/ws');
+    ws.binaryType = 'arraybuffer';
+
+    ws.onopen = function() {
+      reconnectDelay = 500;
+      setStatus('Connected');
+    };
+
+    ws.onmessage = function(ev) {
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'state') {
+            updateGear(msg.gear);
+            speedEl.textContent = Math.round(msg.speed);
+          } else if (msg.type === 'resize') {
+            canvas.width = msg.width;
+            canvas.height = msg.height;
+          }
+        } catch(e) {}
+        return;
+      }
+      const blob = new Blob([ev.data], {type: 'image/jpeg'});
+      createImageBitmap(blob).then(function(bmp) {
+        if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
+          canvas.width = bmp.width;
+          canvas.height = bmp.height;
+        }
+        ctx.drawImage(bmp, 0, 0);
+        bmp.close();
+        countFps();
+      });
+    };
+
+    ws.onclose = function() {
+      setStatus('Disconnected. Reconnecting...', true);
+      setTimeout(connect, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 2, 5000);
+    };
+
+    ws.onerror = function() {
+      ws.close();
+    };
+  }
+
+  tapTarget.addEventListener('click', function() {
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    } else {
+      document.documentElement.requestFullscreen().catch(function(){});
+    }
+  });
+
+  connect();
+})();
+</script>
+</body>
+</html>

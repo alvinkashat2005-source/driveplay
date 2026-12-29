@@ -32,8 +32,8 @@ class Config:
     transport: TransportKind = TransportKind.HTTP
     state_backend: StateBackend = StateBackend.MOCK
     fps: int = 30
-    width: int = 80
-    height: int = 24
+    width: int = 640
+    height: int = 360
     host: str = "0.0.0.0"
     port: int = 8080
 
@@ -74,6 +74,10 @@ class Config:
             cfg.transport = TransportKind(namespace.transport)
         if hasattr(namespace, "state") and namespace.state is not None:
             cfg.state_backend = StateBackend(namespace.state)
+        if hasattr(namespace, "width_override") and namespace.width_override is not None:
+            cfg.width = namespace.width_override
+        if hasattr(namespace, "height_override") and namespace.height_override is not None:
+            cfg.height = namespace.height_override
         return cfg
 
     @classmethod

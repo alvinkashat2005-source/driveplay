@@ -13,5 +13,8 @@ dependencies = [
 [project.scripts]
 driveplay = "driveplay.cli:main"
 
+[tool.setuptools.package-data]
+driveplay = ["web/*.html", "web/*.css", "web/*.js"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
