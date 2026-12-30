@@ -1,18 +1,22 @@
 """Android self-capture source for Termux.
 
-Captures the device's own screen using Android's built-in tools.
-Two strategies:
+Captures the device's own screen. Tries methods in order:
 
-1. screenrecord (default): pipes H264 to ffmpeg for JPEG output.
-   Auto-restarts every 170s to dodge the 180s hard limit.
-   Requires ffmpeg in Termux (pkg install ffmpeg).
+1. termux-screenshot (Termux:API) - works without root, shows
+   Android permission dialog on first use. Best option.
+   Requires: pkg install termux-api + Termux:API app from F-Droid.
 
-2. screencap fallback: takes PNG screenshots in a loop.
-   Slower (~3-5 FPS) but works without ffmpeg.
+2. screenrecord (system) - pipes H264 to ffmpeg. Needs root or
+   Android < 10. Auto-restarts before the 180s limit.
+
+3. screencap (system) - PNG screenshots in a loop. ~3-5 FPS.
+   Needs root or Android < 10.
 
 Usage:
     driveplay run --source screen://
-    driveplay run --source screen://screencap   # force screenshot mode
+    driveplay run --source screen://termux
+    driveplay run --source screen://screencap
+    driveplay run --source screen://screenrecord
 """
 
 from __future__ import annotations
@@ -20,6 +24,7 @@ from __future__ import annotations
 import os
 import subprocess
 import shutil
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -30,12 +35,25 @@ SCREENRECORD = "/system/bin/screenrecord"
 SCREENCAP = "/system/bin/screencap"
 
 
+def _has_termux_api() -> bool:
+    return shutil.which("termux-screenshot") is not None
+
+
 def _has_screenrecord() -> bool:
     return os.path.isfile(SCREENRECORD) and os.access(SCREENRECORD, os.X_OK)
 
 
 def _has_screencap() -> bool:
     return os.path.isfile(SCREENCAP) and os.access(SCREENCAP, os.X_OK)
+
+
+def _test_screencap() -> bool:
+    """Check if screencap actually produces output (fails without root on Android 10+)."""
+    try:
+        r = subprocess.run([SCREENCAP, "-p"], capture_output=True, timeout=5)
+        return r.returncode == 0 and len(r.stdout) > 100
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        return False
 
 
 class ScreenSource(FrameSource):
@@ -55,24 +73,49 @@ class ScreenSource(FrameSource):
         self._delegate: FrameSource | None = None
 
     def open(self) -> None:
-        if self._mode == "screencap":
-            self._delegate = _ScreencapSource(
+        if self._mode == "termux":
+            self._delegate = _TermuxScreenshotSource(
                 width=self.width, height=self.height, fps=self.fps
             )
-        elif self._mode == "auto" and _has_screenrecord() and shutil.which("ffmpeg"):
+        elif self._mode == "screenrecord":
             self._delegate = _ScreenrecordSource(
                 width=self.width, height=self.height, fps=self.fps
             )
-        elif _has_screencap():
+        elif self._mode == "screencap":
             self._delegate = _ScreencapSource(
                 width=self.width, height=self.height, fps=self.fps
             )
+        elif self._mode == "auto":
+            self._delegate = self._auto_select()
         else:
-            raise RuntimeError(
-                "No screen capture method available. "
-                "Make sure you are running in Termux on Android."
-            )
+            self._delegate = self._auto_select()
+
+        print(f"Screen capture method: {type(self._delegate).__name__}")
         self._delegate.open()
+
+    def _auto_select(self) -> FrameSource:
+        if _has_termux_api():
+            return _TermuxScreenshotSource(
+                width=self.width, height=self.height, fps=self.fps
+            )
+
+        if _has_screenrecord() and shutil.which("ffmpeg"):
+            return _ScreenrecordSource(
+                width=self.width, height=self.height, fps=self.fps
+            )
+
+        if _has_screencap():
+            return _ScreencapSource(
+                width=self.width, height=self.height, fps=self.fps
+            )
+
+        raise RuntimeError(
+            "No screen capture method available.\n"
+            "Install Termux:API for screen capture without root:\n"
+            "  1. Install Termux:API app from F-Droid\n"
+            "  2. In Termux: pkg install termux-api\n"
+            "  3. Try again: python -m driveplay run"
+        )
 
     def read(self) -> Frame | None:
         if self._delegate is None:
@@ -83,6 +126,90 @@ class ScreenSource(FrameSource):
         if self._delegate is not None:
             self._delegate.close()
             self._delegate = None
+
+
+class _TermuxScreenshotSource(FrameSource):
+    """Uses Termux:API termux-screenshot. Works without root.
+
+    Shows Android's screen capture permission dialog on first use.
+    """
+
+    def __init__(self, width: int, height: int, fps: int) -> None:
+        super().__init__(Path("."))
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self._index = 0
+        self._tmpdir: tempfile.TemporaryDirectory | None = None
+        self._tmppath: str = ""
+
+    def open(self) -> None:
+        self._index = 0
+        self._tmpdir = tempfile.TemporaryDirectory(prefix="driveplay_")
+        self._tmppath = os.path.join(self._tmpdir.name, "frame.png")
+
+    def read(self) -> Frame | None:
+        try:
+            result = subprocess.run(
+                ["termux-screenshot", "-f", self._tmppath],
+                capture_output=True,
+                timeout=10,
+            )
+        except (subprocess.TimeoutExpired, FileNotFoundError):
+            return None
+
+        if result.returncode != 0:
+            stderr = result.stderr.decode(errors="replace")
+            if "permission" in stderr.lower() or "denied" in stderr.lower():
+                print("Screen capture permission denied.")
+                print("Android should show a permission dialog - please allow it.")
+                time.sleep(2)
+            return None
+
+        try:
+            with open(self._tmppath, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            return None
+
+        if len(data) < 100:
+            return None
+
+        if shutil.which("ffmpeg"):
+            try:
+                scaled = subprocess.run(
+                    [
+                        "ffmpeg", "-y",
+                        "-hide_banner", "-loglevel", "error",
+                        "-i", self._tmppath,
+                        "-vf", f"scale={self.width}:{self.height}",
+                        "-f", "image2pipe",
+                        "-vcodec", "mjpeg",
+                        "-q:v", "8",
+                        "pipe:1",
+                    ],
+                    capture_output=True,
+                    timeout=5,
+                )
+                if scaled.returncode == 0 and scaled.stdout:
+                    data = scaled.stdout
+            except subprocess.TimeoutExpired:
+                pass
+
+        frame = Frame(
+            data=data,
+            width=self.width,
+            height=self.height,
+            pts=self._index / self.fps,
+            index=self._index,
+        )
+        self._index += 1
+        return frame
+
+    def close(self) -> None:
+        if self._tmpdir is not None:
+            self._tmpdir.cleanup()
+            self._tmpdir = None
 
 
 class _ScreenrecordSource(FrameSource):

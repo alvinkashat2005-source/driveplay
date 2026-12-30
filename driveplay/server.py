@@ -113,13 +113,18 @@ async def run_server(cfg: Config) -> None:
     state_interval = 0.5
 
     async def frame_loop() -> None:
+        consecutive_failures = 0
         while not stop.is_set():
             frame = await loop.run_in_executor(None, source.read)
             if frame is None:
-                if source_name != "PatternSource":
-                    print("Source ended.")
+                consecutive_failures += 1
+                if consecutive_failures > 30:
+                    print("Source not producing frames. Stopping.")
                     stop.set()
-                break
+                    break
+                await asyncio.sleep(1.0)
+                continue
+            consecutive_failures = 0
             if transport.client_count > 0:
                 await transport.broadcast(frame.data)
             await asyncio.sleep(interval)
