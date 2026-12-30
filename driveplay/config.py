@@ -28,6 +28,7 @@ class StateBackend(Enum):
 @dataclass
 class Config:
     source_path: Path = field(default_factory=lambda: Path("."))
+    source_url: str = ""
     output_mode: OutputMode = OutputMode.ANSI
     transport: TransportKind = TransportKind.HTTP
     state_backend: StateBackend = StateBackend.MOCK
@@ -61,7 +62,11 @@ class Config:
     def from_args(cls, namespace: argparse.Namespace) -> Config:
         cfg = cls.from_env()
         if hasattr(namespace, "source") and namespace.source is not None:
-            cfg.source_path = Path(namespace.source)
+            src = namespace.source
+            if "://" in src:
+                cfg.source_url = src
+            else:
+                cfg.source_path = Path(src)
         if hasattr(namespace, "fps") and namespace.fps is not None:
             cfg.fps = namespace.fps
         if hasattr(namespace, "host") and namespace.host is not None:

@@ -14,7 +14,7 @@ from driveplay.transport.http import HttpTransport
 
 
 def create_source(cfg: Config) -> FrameSource:
-    source_str = str(cfg.source_path)
+    source_str = cfg.source_url or str(cfg.source_path)
 
     if source_str.startswith("screen://"):
         from driveplay.source.screen import ScreenSource
@@ -37,17 +37,8 @@ def create_source(cfg: Config) -> FrameSource:
         )
 
     if source_str.startswith("http://") or source_str.startswith("https://"):
-        if any(ext in source_str for ext in (".mjpeg", ".mjpg", "/video", "/mjpeg")):
-            from driveplay.source.mjpeg import MjpegSource
-            return MjpegSource(url=source_str)
-
-        from driveplay.source.ffmpeg import FFmpegSource
-        return FFmpegSource(
-            path=cfg.source_path,
-            width=cfg.width,
-            height=cfg.height,
-            fps=cfg.fps,
-        )
+        from driveplay.source.mjpeg import MjpegSource
+        return MjpegSource(url=source_str)
 
     if source_str.startswith("rtsp://"):
         from driveplay.source.ffmpeg import FFmpegSource
